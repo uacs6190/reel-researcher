@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reel Researcher</title>
+<link rel="icon" href="/web/icon.svg">
+<link rel="stylesheet" href="/web/style.css">
+</head>
+<body>
+<aside>
+  <form id="search" role="search"><input type="search" name="q" placeholder="Search everything" aria-label="Search everything" autocomplete="off"></form>
+  <nav id="nav" aria-label="Folders"></nav>
+  <form id="add"><label for="link">Add a link</label><input id="link" name="link" placeholder="Instagram or YouTube" autocomplete="off"><p id="added" role="status"></p></form>
+</aside>
+<main>
+  <section id="list" aria-label="Items"></section>
+  <article id="detail" tabindex="-1"></article>
+</main>
+<dialog id="viewer"><img alt=""><p></p></dialog>
+<script src="/web/app.js" type="module"></script>
+</body>
+</html>

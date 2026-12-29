@@ -1,0 +1,22 @@
+# Personal: settings with the pairing code, notes about you, and everything the program has stored
+config.json
+about-me.md
+Research/
+trial/
+backup/
+*.db
+*.db-*
+*.log
+.env
+
+# Signing keys
+*.jks
+*.keystore
+*.idsig
+
+# Made on each computer
+.venv/
+models/
+__pycache__/
+.pytest_cache/
+*.zip
