@@ -1,7 +1,8 @@
 # Reel Researcher
 
-Share an Instagram reel or a YouTube video from your Android phone. Your Windows PC works out what is in it, checks the
-projects and ideas it finds with Claude, and files a short summary in a local, searchable library.
+Share an Instagram reel, an Instagram post with pictures or a YouTube video from your Android phone. Your Windows PC works
+out what is in it, checks the projects and ideas it finds with Claude, and files a short summary in a local, searchable
+library.
 
 - `app/` is the program for the PC. Start with [its README](app/README.md): it explains how to install and use it.
 - `android/` is the source of the small phone app. A built copy is in `app/reel-researcher.apk`.

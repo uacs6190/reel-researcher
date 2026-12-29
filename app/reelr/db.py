@@ -203,7 +203,8 @@ class Library:
         if not words:
             return []
         query = " ".join(f'"{w}"*' for w in words)
-        return self.all("SELECT kind, ref, title, snippet(search, 3, '\u2039', '\u203a', '…', 18) AS snippet FROM search "
+        return self.all("SELECT kind, ref, title, snippet(search, 3, '\u2039', '\u203a', '…', 18) AS snippet, "
+                        "CASE WHEN kind = 'item' THEN (SELECT i.kind FROM items i WHERE i.id = search.ref) END AS item_kind FROM search "
                         "WHERE search MATCH ? AND (kind = 'item' OR ref IN (SELECT discovery_id FROM item_discoveries)) ORDER BY bm25(search, 0, 0, 5, 1) LIMIT ?", query, limit)
 
     def categories(self) -> list[dict]:

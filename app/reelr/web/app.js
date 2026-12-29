@@ -17,6 +17,7 @@ function el(tag, props = {}, ...children) {
 }
 const link = (url, text) => /^https?:\/\//.test(url || "") ? el("a", { href: url, target: "_blank", rel: "noreferrer noopener" }, text || url.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "")) : (text || url || "");
 const clock = (t) => { t = Math.max(0, Math.floor(t || 0)); const h = Math.floor(t / 3600), m = Math.floor(t % 3600 / 60), s = String(t % 60).padStart(2, "0"); return h ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`; };
+const moment = (kind, t) => { if (kind === "post") return `Slide ${Math.floor(t)}`; return clock(t); };
 const day = (iso) => iso ? new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "";
 const when = (iso) => new Date(iso).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 const DECISION = { use: "Worth trying", watch: "Keep an eye on", skip: "Skip", "": "Not researched" };
@@ -119,10 +120,10 @@ const SHOWS = {
   async search(_, query) {
     const text = query.get("q") || "", rows = await api(`/api/search?q=${encodeURIComponent(text)}`), q = encodeURIComponent(text);
     const marked = (s) => s.split(/(‹[^›]*›)/).map((p) => p.startsWith("‹") ? el("mark", {}, p.slice(1, -1)) : p);
-    return [`“${text}”`, rows.map((r) => el("a", { class: "row", href: `#/search/${r.kind}/${r.ref}?q=${q}`, "data-id": `${r.kind}${r.ref}` }, el("b", {}, r.title), el("p", {}, ...marked(r.snippet)), el("small", {}, r.kind === "item" ? "Video" : "Discovery"))), "Nothing found."];
+    return [`“${text}”`, rows.map((r) => el("a", { class: "row", href: `#/search/${r.kind}/${r.ref}?q=${q}`, "data-id": `${r.kind}${r.ref}` }, el("b", {}, r.title), el("p", {}, ...marked(r.snippet)), el("small", {}, r.item_kind === "post" && "Post" || r.kind === "item" && "Video" || "Discovery"))), "Nothing found."];
   },
   async usage() {
-    const found = await api("/api/usage"), kind = { youtube: "YouTube", file: "Video file" };
+    const found = await api("/api/usage"), kind = { youtube: "YouTube", file: "Video file", post: "Post" };
     usageData = found;
     return ["Usage", found.items.map((i) => el("a", { class: "row", href: `#/${i.status === "done" ? (i.skipped ? "skipped" : "all") : "backlog"}/${i.id}` }, el("b", {}, i.title || i.url?.replace("https://www.", "") || "Shared video"),
       el("p", {}, `${kilo(i.usage.in - (i.usage.cached || 0))} read, ${kilo(i.usage.out)} written${i.usage.cached ? `, ${kilo(i.usage.cached)} re-read` : ""}`),
@@ -166,9 +167,9 @@ const act = (path, body, after) => async (event) => {
 };
 const alertNote = (text) => detail.prepend(el("p", { class: "note bad", role: "alert" }, text));
 
-function points(rows) {
+function points(rows, itemKind) {
   const timed = rows.some((p) => p.t !== undefined);
-  return el("ul", { class: timed ? "points" : "points untimed" }, rows.map((p) => el("li", {}, timed && el("time", {}, clock(p.t)), el("i", { class: p.label }, LABEL[p.label] || p.label), el("span", {}, ...inline(p.text), p.source && " ", p.source && link(p.source, "source")))));
+  return el("ul", { class: timed ? "points" : "points untimed" }, rows.map((p) => el("li", {}, timed && el("time", {}, moment(itemKind, p.t)), el("i", { class: p.label }, LABEL[p.label] || p.label), el("span", {}, ...inline(p.text), p.source && " ", p.source && link(p.source, "source")))));
 }
 
 function findings(d, own) {
@@ -207,17 +208,17 @@ function drawItem(item) {
     send(to);
   } }, ...folders.map((f) => { const o = el("option", { value: f }, f); o.selected = f === current; return o; }), el("option", { value: "\n" }, "New folder…"));
   const send = async (to) => { try { const moved = await api(`/api/items/${item.id}/move`, { category: to }); await tick(); shown = ""; location.hash = moved.skipped ? `#/skipped/${item.id}` : `#/folder/${encodeURIComponent(moved.category)}/${item.id}`; } catch (error) { alertNote(error.message); } };
-  const use = item.usage || {};
+  const use = item.usage || {}, noun = item.kind === "post" && "post" || "video";
   detail.replaceChildren(...head,
     el("div", { class: "actions" }, move, el("button", { onclick: act(`/api/items/${item.id}/open`, {}, () => {}) }, "Open folder"),
-      item.url ? el("button", { title: "Reads the video again and replaces this result. This uses Claude.", onclick: act(`/api/items/${item.id}/again`, {}, () => { location.hash = `#/backlog/${item.id}`; }) }, "Analyse again") : ""),
+      item.url ? el("button", { title: `Reads the ${noun} again and replaces this result. This uses Claude.`, onclick: act(`/api/items/${item.id}/again`, {}, () => { location.hash = `#/backlog/${item.id}`; }) }, "Analyse again") : ""),
     item.skipped ? el("p", { class: "note" }, el("strong", {}, "Skipped. "), item.reason) : "",
-    item.repeat ? el("p", { class: "note" }, "You already had everything in this video, so it was not researched again.") : "",
+    item.repeat ? el("p", { class: "note" }, `You already had everything in this ${noun}, so it was not researched again.`) : "",
     item.notes?.length ? el("p", { class: "note wait" }, item.notes.join(" ")) : "",
     ...markdown(item.summary),
-    item.frames?.length ? el("div", { class: "frames" }, item.frames.map((f) => el("button", { title: f.why, onclick: () => view(item.id, f) }, el("img", { src: `/frames/${item.id}/${encodeURIComponent(f.file)}`, alt: f.why, loading: "lazy" }), clock(f.t)))) : "",
+    item.frames?.length ? el("div", { class: "frames" }, item.frames.map((f) => el("button", { title: f.why, onclick: () => view(item.id, item.kind, f) }, el("img", { src: `/frames/${item.id}/${encodeURIComponent(f.file)}`, alt: f.why, loading: "lazy" }), moment(item.kind, f.t)))) : "",
     ...(item.discoveries.length ? [el("h2", {}, "Discoveries"), ...item.discoveries.map((d) => el("section", { class: "find" }, el("h3", {}, el("a", { href: `#/discoveries/${d.id}` }, d.name)), ...findings(d, true)))] : []),
-    ...(item.points?.length ? [el("h2", {}, "Key statements"), points(item.points)] : []),
+    ...(item.points?.length ? [el("h2", {}, "Key statements"), points(item.points, item.kind)] : []),
     item.caption ? el("details", {}, el("summary", {}, "From the caption"), el("p", { style: "white-space:pre-wrap" }, item.caption)) : "",
     el("p", { class: "tags" }, [item.tags.map((t) => `#${t.replace(/\s+/g, "-")}`).join(" "), use.calls && `Claude read ${kilo(use.in - (use.cached || 0))} and wrote ${kilo(use.out)} tokens`, item.shared > 1 && `shared ${item.shared} times`].filter(Boolean).join(" · ")));
 }
@@ -242,7 +243,7 @@ function drawUsage({ limits, items }) {
   const since = (days) => items.filter((i) => new Date(i.at) >= midnight - days * 864e5);
   const sum = (rows) => rows.reduce((t, i) => ({ n: t.n + 1, fresh: t.fresh + i.usage.in - (i.usage.cached || 0), cached: t.cached + (i.usage.cached || 0), out: t.out + i.usage.out }), { n: 0, fresh: 0, cached: 0, out: 0 });
   const line = (name, rows, per) => { const t = sum(rows), d = per ? t.n || 1 : 1; return [name, t.n, kilo(t.fresh / d), kilo(t.cached / d), kilo(t.out / d)]; };
-  const done = items.filter((i) => i.status === "done"), reels = done.filter((i) => i.kind !== "youtube"), tubes = done.filter((i) => i.kind === "youtube");
+  const done = items.filter((i) => i.status === "done"), reels = done.filter((i) => i.kind !== "youtube" && i.kind !== "post"), posts = done.filter((i) => i.kind === "post"), tubes = done.filter((i) => i.kind === "youtube");
   const steps = {};
   for (const i of since(29)) for (const [name, s] of Object.entries(i.usage.steps || {})) { const t = steps[name] ||= { n: 0, fresh: 0, cached: 0, out: 0 }; t.n++; t.fresh += s.in - (s.cached || 0); t.cached += s.cached || 0; t.out += s.out; }
   const known = done.filter((i) => i.usage.limits?.five_hour), rise = known.length ? known.reduce((t, i) => t + i.usage.limits.five_hour.to - i.usage.limits.five_hour.from, 0) / known.length * 100 : null;
@@ -252,7 +253,7 @@ function drawUsage({ limits, items }) {
     rise === null ? "" : el("p", {}, `Estimate: while a video was being processed, the 5-hour limit rose by ${rise < 0.95 ? "less than 1" : `about ${Math.round(rise)}`} percentage point${rise >= 1.5 ? "s" : ""} on average (${known.length} ${known.length === 1 ? "video" : "videos"}). Anything else you did with Claude at that moment is included, so the program itself used at most this.`),
     el("h2", {}, "This program, in tokens"), table(["", "Videos", "Read", "Re-read", "Written"], [line("Today", since(0)), line("Last 7 days", since(6)), line("Last 30 days", since(29)), line("All", items)]),
     el("p", { class: "meta" }, "Written tokens weigh the most and re-read ones the least. For videos from before this page existed, re-read tokens are counted under Read."),
-    el("h2", {}, "Average per finished video"), table(["", "Videos", "Read", "Re-read", "Written"], [reels.length && line("Reel", reels, true), tubes.length && line("YouTube", tubes, true)].filter(Boolean)),
+    el("h2", {}, "Average per finished video"), table(["", "Videos", "Read", "Re-read", "Written"], [reels.length && line("Reel", reels, true), posts.length && line("Post", posts, true), tubes.length && line("YouTube", tubes, true)].filter(Boolean)),
     el("h2", {}, "Where it goes, last 30 days"), table(["", "Videos", "Read", "Re-read", "Written"], Object.entries(steps).sort((a, b) => b[1].out - a[1].out).map(([name, s]) => [STEP[name] || name, s.n, kilo(s.fresh), kilo(s.cached), kilo(s.out)])));
 }
 
@@ -266,10 +267,10 @@ async function drawPhone() {
     el("p", { class: "meta" }, `Address: ${pair.address}. Keep the code private, because it lets a device in your Tailscale network add links.`));
 }
 
-function view(id, frame) {
+function view(id, kind, frame) {
   const box = $("#viewer");
   $("img", box).src = `/frames/${id}/${encodeURIComponent(frame.file)}`;
-  $("p", box).textContent = `${clock(frame.t)} · ${frame.why}`;
+  $("p", box).textContent = `${moment(kind, frame.t)} · ${frame.why}`;
   box.showModal();
 }
 $("#viewer").addEventListener("click", (e) => e.currentTarget.close());

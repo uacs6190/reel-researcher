@@ -153,10 +153,16 @@ ones that explain the most. Nothing that only a moving picture could show."""
 LOOK_SCENES = """The scenes are above, labelled with their time, because the reel says little in words. Choose at most {limit}, and set \
 look = false."""
 LOOK_YOUTUBE = """You may see small previews with their time. Choose at most {limit}."""
+LOOK_SLIDES = """This is not a video but an Instagram post of pictures. The slides are above, and the text read on each one stands \
+under SLIDE and its number. Where these instructions speak of the video or the speech, take the post and the text on its slides. \
+A time means a slide number: give t as the number alone, such as "2", and where the summary would start a tip with its time, write \
+"(Slide 2)". Choose at most {limit} pictures, and set look = false."""
 
 
-def _about(meta) -> str:
-    parts = [f"TITLE: {meta.title}", f"CREATOR: {meta.author}", f"LENGTH: {clock(meta.duration or 0)}"]
+def _about(meta, length: bool = True) -> str:
+    parts = [f"TITLE: {meta.title}", f"CREATOR: {meta.author}"]
+    if length:
+        parts.append(f"LENGTH: {clock(meta.duration or 0)}")
     if meta.published:
         parts.append(f"PUBLISHED: {meta.published}")
     if meta.chapters:
@@ -179,6 +185,19 @@ def seconds(time) -> float:
     return total
 
 
+def slide_number(time) -> int | None:
+    """"2", "Slide 2" and "0:02" all mean slide 2, and so does "2:00". Anything else is no slide."""
+    found = re.fullmatch(r"(?:slide\s*)?(?:0+:)?(\d{1,3})(?:[.:]0+)?", str(time).strip(" ()[]"), re.I)
+    return int(found[1]) if found else None
+
+
+def _cut(text: str, longest: int) -> str:
+    """A cut text says so, and Claude knows that it goes on."""
+    if len(text) > longest:
+        return text[:longest] + " ..."
+    return text
+
+
 def _spoken(lines: list[dict], apart: float) -> list[tuple[float, str]]:
     """Longer paragraphs need fewer time stamps, which saves a lot on long videos."""
     out: list[list] = []
@@ -191,6 +210,7 @@ def _spoken(lines: list[dict], apart: float) -> list[tuple[float, str]]:
 
 
 SCREEN_ROW = 400        # letters of one screen that are passed on; a full page of an app says no more than its start
+SLIDE_TEXT = 3000       # letters of one slide; a slide is made to be read, so more of it matters
 
 
 def adds(part: str, said: SeenText | None) -> bool:
@@ -296,19 +316,27 @@ def says(text: str, part: str, share: float = 0.75) -> bool:
 
 def understand(config: Config, content, categories: list[str], usage: Usage, stage: str, pictures: list[bytes] = (), limit: int = 0) -> dict:
     """stage: "words" (a reel's speech only), "watched" (speech and screen text), "scenes" (a reel without many words, with
-    `pictures` of its scenes) or "youtube" (captions, with one sheet of previews as `pictures`)."""
+    `pictures` of its scenes), "youtube" (captions, with one sheet of previews as `pictures`) or "slides" (a post of pictures,
+    with all its slides as `pictures`)."""
     folders = list(dict.fromkeys([*categories, *START_CATEGORIES]))
-    text = [_about(content.meta), f"EXISTING FOLDERS: {', '.join(folders)}"]
+    text = [_about(content.meta, stage != "slides"), f"EXISTING FOLDERS: {', '.join(folders)}"]
     if content.notes:
         text.append("KNOWN GAPS: " + " ".join(content.notes))
-    text.append(f"TIMELINE: speech ({content.captions or 'speech recognition'}){'' if stage == 'words' else ' and text on screen (SCREEN)'}\n{_timeline(content)}")
+    if stage == "slides":
+        text.append("SLIDES\n" + "\n".join(f"SLIDE {int(f.t)}: {_cut(' / '.join(f.text), SLIDE_TEXT) or '(no text)'}" for f in content.frames))
+    else:
+        text.append(f"TIMELINE: speech ({content.captions or 'speech recognition'}){'' if stage == 'words' else ' and text on screen (SCREEN)'}\n{_timeline(content)}")
     if stage == "watched" and content.frames:
         text.append("PICTURES AVAILABLE\n" + "\n".join(f"{short_time(f.t)}: {own[:90] or 'no text of its own'}" for f, own in _own_text(content.frames)))
-    looking = {"words": LOOK_WORDS, "watched": LOOK_WATCHED, "scenes": LOOK_SCENES, "youtube": LOOK_YOUTUBE}[stage].format(limit=limit)
+    looking = {"words": LOOK_WORDS, "watched": LOOK_WATCHED, "scenes": LOOK_SCENES, "youtube": LOOK_YOUTUBE,
+               "slides": LOOK_SLIDES}[stage].format(limit=limit)
     answer = ask("understand", RULES + UNDERSTAND_TASK.replace("{looking}", looking), "\n\n".join(text),
                  WORDS_ONLY if stage == "words" else UNDERSTANDING, config.main_model, usage,
                  pictures, effort=config.effort if (content.meta.duration or 0) < 600 else config.long_effort)
     timed = lambda rows: [{**row, "t": seconds(row["t"])} for row in rows]
+    if stage == "slides":       # here a time is the number of a slide, and only slides that were read exist
+        slides = {int(f.t) for f in content.frames}
+        timed = lambda rows: [{**row, "t": number} for row in rows if (number := slide_number(row["t"])) in slides]
     useful = answer["useful"]
     summary = without_remarks(answer["summary"])
     if useful and len(words_of(summary)) < 8:

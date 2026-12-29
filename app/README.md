@@ -1,7 +1,7 @@
 # Reel Researcher
 
-Share an Instagram reel or a YouTube video from your phone. Your PC watches it, researches what is in it, checks the
-findings and files a compact summary in a folder and a local database.
+Share an Instagram reel, an Instagram post with pictures or a YouTube video from your phone. Your PC goes through it,
+researches what is in it, checks the findings and files a compact summary in a folder and a local database.
 
 ## Install
 
@@ -25,6 +25,8 @@ Claude plan.
 
 - A reel is listened to first. If its words are enough, its pictures are never looked at. Otherwise the text on screen is read too,
   and only the few pictures that are needed to understand the main point are kept, each in its finished state.
+- Of a post with pictures, every slide is fetched (20 at most), the text on it is read and Claude sees them all. Only the few
+  slides that are needed are kept. Videos inside such a post are not watched.
 - A video that goes to Skipped keeps only its basic ideas and the reason: no pictures, no transcript, no research.
 - A site whose connection is cut off, as virus scanners do with dangerous pages, is never opened again and shown as a warning.
   To allow it again: `.venv\Scripts\python -m reelr allow example.com`.

@@ -32,8 +32,8 @@ def parse(url: str) -> Link | None:
             return Link(f"ig-share:{path[-1]}", f"https://www.instagram.com/{'/'.join(path)}/", "instagram-share")
         for i, part in enumerate(path[:-1]):
             if part in ("reel", "reels", "p", "tv"):
-                code = path[i + 1]
-                return Link(f"ig:{code}", f"https://www.instagram.com/reel/{code}/", "instagram")
+                code, page = path[i + 1], "p" if part == "p" else "reel"
+                return Link(f"ig:{code}", f"https://www.instagram.com/{page}/{code}/", "instagram")
         if len(path) == 2 and path[0] == "share":
             return Link(f"ig-share:{path[1]}", f"https://www.instagram.com/share/{path[1]}/", "instagram-share")
         return None

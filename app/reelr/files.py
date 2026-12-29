@@ -80,17 +80,23 @@ def rewrite(root: Path, library, item_ids) -> None:
             path.write_text(summary_markdown(item, found), encoding="utf-8")
 
 
+def moment(kind: str, t: float) -> str:
+    """A place in a video is a time, one in a post of pictures a slide."""
+    return f"Slide {int(t)}" if kind == "post" else clock(t)
+
+
 def summary_markdown(item: dict, discoveries: list[dict]) -> str:
+    length = "Post" if item["kind"] == "post" else clock(item["duration"] or 0)
     out = [f"# {item['title']}", "",
-           f"{item['author'] or 'Unknown creator'} · {clock(item['duration'] or 0)} · [original]({item['url']})" if item["url"]
-           else f"Shared video file · {clock(item['duration'] or 0)}", ""]
+           f"{item['author'] or 'Unknown creator'} · {length} · [original]({item['url']})" if item["url"]
+           else f"Shared video file · {length}", ""]
     if item["skipped"]:
         out += [f"**Skipped:** {item['reason']}", ""]
     if item["notes"]:
         out += ["**Incomplete:** " + " ".join(item["notes"]), ""]
     out += [item["summary"], ""]
     if item["points"]:
-        out += ["## Key statements", ""] + [f"- {clock(p['t'])} · *{LABELS.get(p['label'], p['label'])}* · {p['text']}" for p in item["points"]] + [""]
+        out += ["## Key statements", ""] + [f"- {moment(item['kind'], p['t'])} · *{LABELS.get(p['label'], p['label'])}* · {p['text']}" for p in item["points"]] + [""]
     for d in discoveries:
         out += [f"## {d['name']}", "", f"**{DECISIONS.get(d['decision'], d['decision'])}.** {d['decision_reason']}", ""]
         if d["warning"]:

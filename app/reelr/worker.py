@@ -36,6 +36,7 @@ class Content:
     notes: list[str] = field(default_factory=list)
     draft: dict | None = None         # Claude's understanding, if that step was already done
     watched: bool = False             # the pictures were gone through; a reel whose words are enough is only listened to
+    post: bool = False                # a post of pictures: the frames are its slides, and their t is the slide number
 
 
 class Worker:
@@ -157,7 +158,7 @@ class Worker:
                 upload.unlink(missing_ok=True)
         self.library.update("items", item["id"], extracted={
             "meta": vars(content.meta), "lines": content.lines, "captions": content.captions, "screen": content.screen,
-            "notes": content.notes, "draft": content.draft, "watched": content.watched, "frames": saved})
+            "notes": content.notes, "draft": content.draft, "watched": content.watched, "post": content.post, "frames": saved})
 
     def _restore(self, item: dict) -> Content | None:
         saved = item["extracted"]
@@ -169,7 +170,10 @@ class Worker:
             if path.exists():
                 with Image.open(path) as image:
                     frames.append(watch.Frame(f["t"], image.convert("RGB"), f["reasons"], f["text"], keep=f.get("keep", True)))
-        return Content(Meta(**saved["meta"]), saved["lines"], saved["captions"], saved["screen"], frames, saved["notes"], saved["draft"], saved.get("watched", True))
+        if saved.get("post") and saved["draft"] is None and not frames:
+            return None          # the kept slides are gone, so they are fetched again
+        return Content(Meta(**saved["meta"]), saved["lines"], saved["captions"], saved["screen"], frames, saved["notes"], saved["draft"],
+                       saved.get("watched", True), saved.get("post", False))
 
     def _listen(self, path: Path, meta: Meta) -> tuple[Content, list[dict]]:
         self._step("Listening")
@@ -182,6 +186,24 @@ class Worker:
         content.frames, content.screen, duration = watch.watch(str(path), words, self.reader, self.eye, self.config.max_frames, silent)
         content.meta.duration = content.meta.duration or duration
         content.watched = True
+
+    def _slides(self, item: dict, meta: Meta) -> Content:
+        """A post of pictures: every slide is fetched and the text on it read."""
+        self._step("Reading the slides")
+        slides, meta.slides = meta.slides, []
+        pictures, missing = sources.fetch_slides(slides)
+        item.update(kind="post", url=item["url"].replace("/reel/", "/p/"))
+        self.library.update("items", item["id"], kind=item["kind"], url=item["url"])
+        frames = [watch.Frame(n, watch.fit(p, watch.KEEP_SIDE), ["slide"], self.reader(p)) for n, p in pictures]
+        notes = []
+        if missing:
+            notes.append(f"These slides could not be fetched: {', '.join(map(str, missing))}.")
+        if len(slides) > sources.MAX_SLIDES:
+            notes.append(f"Only the first {sources.MAX_SLIDES} slides were read.")
+        if any(slide["video"] for slide in slides):
+            notes.append("The videos in this post were not watched.")
+        lines = [{"t": f.t, "text": " / ".join(f.text)} for f in frames if f.text]
+        return Content(meta, lines, frames=frames, notes=notes, watched=True, post=True)
 
     def _youtube(self, video: sources.YouTube) -> Content:
         content = Content(video.meta, video.words, f"{video.captions} captions" if video.captions else "")
@@ -247,9 +269,15 @@ class Worker:
                             raise Unavailable("The shared video file is gone. Share it again.")
                         meta = Meta(title="Shared video", caption=item["shared_text"])
                     else:
-                        self._step("Downloading the reel")
-                        path, meta = sources.download_reel(item["url"], Path(temporary))
-                    content, words = self._listen(path, meta)
+                        self._step(f"Downloading the {'post' if item['kind'] == 'post' else 'reel'}")
+                        path, meta = sources.download_reel(shared_address(item), Path(temporary))
+                        if path is not None and item["kind"] == "post":      # it turned out to be a video after all
+                            item["kind"] = "instagram"
+                            self.library.update("items", item["id"], kind=item["kind"])
+                    if path is None:
+                        content = self._slides(item, meta)
+                    else:
+                        content, words = self._listen(path, meta)
                 said = " ".join(line["text"] for line in content.lines)
                 content.meta.caption = caption.clean(content.meta.caption, said, bool(content.meta.chapters))
             holder["content"] = content
@@ -281,7 +309,10 @@ class Worker:
         if video:
             self._step("Looking through the previews")
             previews = sources.previews(video)
-        if content.draft is None and video:
+        if content.draft is None and content.post:
+            self._step("Understanding the post")
+            content.draft = ask("slides", slide_sheets(content.frames), 4)
+        elif content.draft is None and video:
             # One sheet of small previews is enough to see where diagrams, charts and screens are.
             useful = [(t, p) for t, p in distinct(previews, 60) if self.eye.share(p) >= 0.4]
             limit = min(6, round(3 + (content.meta.duration or 0) / 900)) if useful else 0
@@ -305,7 +336,7 @@ class Worker:
         if content.draft["pictures"]:
             self._step("Getting the pictures that matter")
             picked = self._pick(content, content.draft["pictures"], path, video, previews)
-            unclear = [frame for frame, look in picked if look]
+            unclear = [frame for frame, look in picked if look and not content.post]     # Claude has seen every slide
             if unclear:
                 try:
                     content.draft = brain.look(self.config, content, content.draft, unclear, overview(unclear, large=True), usage)
@@ -383,7 +414,7 @@ class Worker:
                     row_id = matched[index]["id"]
                     library.link(item["id"], row_id, new["evidence"], matched[index]["new_info"])
                 else:
-                    row_id, is_new = self._store(new, results.get(index), category, waiting.get(index))
+                    row_id, is_new = self._store(new, results.get(index), category, waiting.get(index), "post" if content.post else "video")
                     library.link(item["id"], row_id, new["evidence"], "", first=is_new)
                 if row_id not in ids:
                     ids.append(row_id)
@@ -400,7 +431,8 @@ class Worker:
             folder = files.item_folder(root, files.SKIPPED if skipped else category, day, draft["title"])
             post = caption.beyond(content.meta.caption, " ".join([draft["summary"], *(f"{d['name']} {d['what']} {' '.join(d['links'])}" for d in draft["discoveries"])]))
             taken: set[str] = set()
-            pictures = [] if skipped else [(files.frame_name(f.t, taken), f) for f in content.frames if f.keep]
+            pictures = [] if skipped else [(f"slide-{int(f.t):02d}.jpg" if content.post else files.frame_name(f.t, taken), f)
+                                           for f in content.frames if f.keep]
             library.update("items", item["id"], status="done", step="", error="", retry_at=None, finished=now(), title=draft["title"],
                            author=content.meta.author, caption="" if skipped else post, duration=content.meta.duration, category=category,
                            folder=folder.relative_to(root).as_posix(), skipped=int(skipped), reason=reason, repeat=int(repeat),
@@ -434,14 +466,14 @@ class Worker:
         if self._temporary.exists() and not any(self._temporary.iterdir()):
             self._temporary.rmdir()
 
-    def _store(self, new: dict, result: dict | None, category: str, stored: int | None) -> tuple[int, bool]:
+    def _store(self, new: dict, result: dict | None, category: str, stored: int | None, source: str) -> tuple[int, bool]:
         """Adds a discovery, or fills in the stored one if research shows it is the same project."""
         library = self.library
         if result is None:
             if stored:
                 return stored, False
             values = {"kind": new["kind"], "category": category, "description": new["what"], "repo_url": new.get("repo", ""), "repo_facts": new.get("facts") or {},
-                      "decision": new.get("verdict", ""), "decision_reason": f"{new.get('verdict_reason') or ''} (Judged from the video only.)", "identification": "unknown"}
+                      "decision": new.get("verdict", ""), "decision_reason": f"{new.get('verdict_reason') or ''} (Judged from the {source} only.)", "identification": "unknown"}
             row_id = library.add_discovery(new["name"], [k for k in map(links.project_key, new["links"]) if k and k.startswith("repo:")], **values)
         else:
             keys = [k for k in (links.project_key(result["repo_url"]), links.project_key(result["official_url"])) if k] \
@@ -473,6 +505,19 @@ def says_little(lines: list[dict], duration: float | None) -> bool:
     """A reel with music only or a few words has to be watched. Otherwise its words and screen text come first."""
     words = sum(len(line["text"].split()) for line in lines)
     return words < 25 or words / max(0.25, (duration or lines[-1]["t"] + 3) / 60) < 60
+
+
+def shared_address(item: dict) -> str:
+    """The link as it was shared. It tells a reel from a post, which the stored address of older items does not."""
+    return next((link.url for link in links.find(item["shared_text"])[0] if link.key == item["key"]), item["url"])
+
+
+def slide_sheets(frames: list[watch.Frame]) -> list[bytes]:
+    """A sheet gives every picture the shape of its first, so slides of another shape would turn out tiny on it."""
+    shapes: dict[float, list] = {}
+    for f in frames:
+        shapes.setdefault(round(f.image.width / f.image.height, 1), []).append((f"Slide {int(f.t)}", f.image))
+    return [sheet for group in shapes.values() for sheet in watch.sheets(group, 500)]
 
 
 def overview(frames: list[watch.Frame], large: bool = False) -> list[bytes]:

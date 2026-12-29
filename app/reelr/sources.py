@@ -1,21 +1,33 @@
 """Getting content from Instagram and YouTube without an account.
 
-Reels are downloaded once into a temporary folder. YouTube videos are never downloaded: captions
-and preview pictures are fetched, then single frames straight from the online stream."""
+Reels are downloaded once into a temporary folder. Of a post with pictures, the pictures are fetched.
+YouTube videos are never downloaded: captions and preview pictures are fetched, then single frames
+straight from the online stream."""
 from __future__ import annotations
 
 import io
 import json
+import logging
 import re
 import shutil
+import time
 import urllib.parse
+import urllib.request
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 
 import yt_dlp
 from PIL import Image
 
 from . import links
+
+log = logging.getLogger("reelr")
+PICTURE_HOSTS = (".cdninstagram.com", ".fbcdn.net")
+MAX_PICTURE = 15 * 1024 * 1024       # bytes
+MAX_PIXELS = 40_000_000
+MAX_SLIDES = 20
+PICTURE_SECONDS = 60
 
 
 class Unavailable(Exception):
@@ -34,6 +46,7 @@ class Meta:
     url: str = ""
     published: str = ""
     chapters: list[dict] = field(default_factory=list)
+    slides: list[dict] = field(default_factory=list)      # of a post with pictures: {url, video} per slide
 
 
 def _options(**extra) -> dict:
@@ -56,8 +69,8 @@ def _explain(error: Exception) -> Unavailable:
     if any(s in low for s in ("timed out", "timeout", "getaddrinfo", "connection", "temporarily", "http error 5", "unable to connect", "resolve")):
         return Unavailable(f"No connection to the site: {text[:200]}", retry=True)
     if any(s in low for s in ("rate-limit", "rate limit", "http error 429", "login required", "empty media response", "not granting access")):
-        return Unavailable("Instagram did not hand out this reel without a login. It may work later. You can also save the video "
-                           "in Instagram and share the saved file.", retry=True)
+        return Unavailable("Instagram did not hand out this reel or post without a login. It may work later. You can also save a "
+                           "video in Instagram and share the saved file.", retry=True)
     if any(s in low for s in ("private", "not available", "unavailable", "removed", "deleted", "404")):
         return Unavailable("This video is private, removed or not available.")
     return Unavailable(text[:300], retry=True)
@@ -68,10 +81,15 @@ def _extract(ydl: yt_dlp.YoutubeDL, url: str, download: bool) -> dict:
         info = ydl.extract_info(url, download=download)
     except yt_dlp.utils.DownloadError as error:
         raise _explain(error) from error
+    return _first(info)
+
+
+def _first(info: dict | None) -> dict:
+    """Of several videos behind one link, the first."""
     if info and info.get("entries") is not None:
         entries = [e for e in info["entries"] if e]
         if not entries:
-            raise Unavailable("This post has no video. Posts with only pictures are not supported.")
+            raise Unavailable("Nothing was found behind this link.")
         info = {**entries[0], "description": info.get("description") or entries[0].get("description")}
     if not info:
         raise Unavailable("Nothing was found behind this link.")
@@ -87,8 +105,7 @@ def _meta(info: dict, url: str) -> Meta:
 # ---------------------------------------------------------------- Instagram
 
 def resolve_share(url: str) -> links.Link:
-    """Follows Instagram's short share links to the reel itself."""
-    import urllib.request
+    """Follows Instagram's short share links to the reel or post itself."""
     try:
         request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
         with urllib.request.urlopen(request, timeout=30) as answer:
@@ -100,20 +117,131 @@ def resolve_share(url: str) -> links.Link:
         target = urllib.parse.parse_qs(urllib.parse.urlsplit(final).query).get("next", [""])[0]
         found = links.parse(urllib.parse.urljoin("https://www.instagram.com/", target))
     if not found or found.kind != "instagram":
-        raise Unavailable("This share link did not lead to a reel. Share the reel itself instead.")
+        raise Unavailable("This share link did not lead to a reel or post. Share the reel or post itself instead.")
     return found
 
 
-def download_reel(url: str, folder: Path) -> tuple[Path, Meta]:
+def download_reel(url: str, folder: Path) -> tuple[Path | None, Meta]:
+    """The video of a reel. A post with pictures gives no file, and the addresses of its slides in the Meta."""
     import imageio_ffmpeg
     options = _options(outtmpl=str(folder / "reel.%(ext)s"), max_filesize=400 * 1024 * 1024,
                        format="b[ext=mp4]/b/bv*[height<=1280]+ba/bv*+ba", ffmpeg_location=imageio_ffmpeg.get_ffmpeg_exe())
     with yt_dlp.YoutubeDL(options) as ydl:
-        info = _extract(ydl, url, download=True)
+        try:
+            # Looked up first and downloaded second, from one answer, so pictures are noticed before anything is loaded.
+            ydl.params["ignore_no_formats_error"] = True
+            info = ydl.extract_info(url, download=False, process=False)
+            ydl.params["ignore_no_formats_error"] = False
+            if not info:
+                raise Unavailable("Nothing was found behind this link.")
+            several = info.get("entries") is not None
+            entries = [e for e in info["entries"] if e] if several else [info]
+            if several:
+                info["entries"] = entries
+            videos = [_is_video(e) for e in entries]
+            # A single entry with nothing of a video is a picture, unless the link names a video.
+            lost = len(entries) == 1 and not videos[0] and re.search(r"/(reels?|tv)/", urllib.parse.urlsplit(url).path)
+            if not (all(videos) or lost):
+                return None, _post(info, entries, url)
+            if not all(_has_file(e) for e in entries):
+                raise Unavailable("Instagram gave no video file for this link.", retry=True)
+            info = ydl.process_ie_result(info, download=True)
+        except yt_dlp.utils.YoutubeDLError as error:
+            raise _explain(error) from error
+    info = _first(info)
     files = [p for p in folder.glob("reel.*") if p.suffix in (".mp4", ".webm", ".mkv", ".mov")]
     if not files:
         raise Unavailable("Instagram gave no video file for this link.", retry=True)
     return files[0], _meta(info, url)
+
+
+# ---------------------------------------------------------------- posts with pictures
+
+def _has_file(entry: dict) -> bool:
+    return bool(entry.get("formats") or entry.get("url"))
+
+
+def _is_video(entry: dict) -> bool:
+    """Instagram sometimes leaves the file of a video out. Its length still tells it from a picture."""
+    return _has_file(entry) or bool(entry.get("duration"))
+
+
+def _post(info: dict, entries: list[dict], url: str) -> Meta:
+    meta = _meta(info, url)
+    meta.title = f"Post by {info.get('channel') or meta.author or 'unknown'}"
+    meta.caption = meta.caption or entries[0].get("description") or ""
+    meta.duration = None
+    # The date is only filled in by yt-dlp's later processing, which a post does not go through.
+    if not meta.published and info.get("timestamp"):
+        meta.published = datetime.fromtimestamp(info["timestamp"], timezone.utc).strftime("%Y%m%d")
+    # A video in a post is not watched; its cover stands for it.
+    meta.slides = [{"url": best_picture(e), "video": _is_video(e)} for e in entries]
+    return meta
+
+
+def best_picture(entry: dict) -> str:
+    """The address of the whole picture in the best size. yt-dlp's list is not ordered by quality, but the `stp` part of
+    an address says how the picture was changed: "c0.174.1440.1440a" is a crop, "p1080x1080" a smaller copy."""
+    def quality(picture: dict) -> tuple:
+        stp = urllib.parse.parse_qs(urllib.parse.urlsplit(picture["url"]).query).get("stp", [""])[0]
+        cropped = bool(re.search(r"(^|_)c\d+(\.\d+){3}", stp))
+        width, height = picture.get("width") or 0, picture.get("height") or 0
+        scaled = re.search(r"(^|_)[sp](\d+)x(\d+)", stp)
+        if scaled:
+            side = max(int(scaled[2]), int(scaled[3]))
+        else:
+            side = max(width, height) or float("inf")      # nothing says it was made smaller
+        return not cropped, side, width * height
+
+    pictures = [t for t in entry.get("thumbnails") or [] if t.get("url")]
+    return max(pictures, key=quality)["url"] if pictures else entry.get("thumbnail") or ""
+
+
+def _allowed(url: str) -> bool:
+    parts = urllib.parse.urlsplit(url)
+    return parts.scheme == "https" and (parts.hostname or "").endswith(PICTURE_HOSTS)
+
+
+class _Redirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, request, fp, code, message, headers, address):
+        if not _allowed(address):
+            raise ValueError("The picture was moved to an address that is not Instagram's")
+        return super().redirect_request(request, fp, code, message, headers, address)
+
+
+def _open(url: str):
+    request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    return urllib.request.build_opener(_Redirects).open(request, timeout=30)
+
+
+def fetch_picture(url: str) -> Image.Image:
+    """One slide, only from Instagram's picture servers and not of any size."""
+    if not _allowed(url):
+        raise ValueError("Not an address of Instagram's pictures")
+    data, stop = bytearray(), time.monotonic() + PICTURE_SECONDS
+    with _open(url) as answer:
+        while block := answer.read(1 << 16):
+            data += block
+            if len(data) > MAX_PICTURE or time.monotonic() > stop:
+                raise ValueError("The picture is too large or takes too long")
+    image = Image.open(io.BytesIO(bytes(data)), formats=("JPEG", "PNG", "WEBP"))
+    if image.width * image.height > MAX_PIXELS or min(image.size) < 32 or max(image.size) > 10 * min(image.size):
+        raise ValueError(f"The picture has an unusable size: {image.width} x {image.height}")
+    return image.convert("RGB")
+
+
+def fetch_slides(slides: list[dict]) -> tuple[list[tuple[int, Image.Image]], list[int]]:
+    """The pictures with their slide numbers, and the numbers of those that could not be fetched."""
+    pictures, missing = [], []
+    for number, slide in enumerate(slides[:MAX_SLIDES], 1):
+        try:
+            pictures.append((number, fetch_picture(slide["url"])))
+        except Exception as error:      # a broken picture can fail in many ways, and the others are still worth reading
+            log.warning("Slide %s could not be fetched: %s", number, error)
+            missing.append(number)
+    if not pictures:
+        raise Unavailable("The pictures of this post could not be fetched.", retry=True)
+    return pictures, missing
 
 
 # ---------------------------------------------------------------- YouTube

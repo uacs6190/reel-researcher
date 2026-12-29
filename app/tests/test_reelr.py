@@ -846,3 +846,257 @@ def test_original_language_of_dubbed_videos():
     info = dict(language=None, formats=[dict(language="ar", language_preference=-1), dict(language="en-US", language_preference=10)],
                 automatic_captions={"ar": [1], "en": [2]})
     assert sources.pick_captions(info) == ([2], "automatic")
+
+# ------------------------------------------------ posts with pictures
+
+SERVER = "https://scontent.cdninstagram.com/v/1.jpg"
+FULL, SMALLER, SQUARE = "dst-jpg_e35_tt6", "dst-jpg_e35_p1080x1080_tt6", "c0.174.1440.1440a_dst-jpg_e35_s1080x1080_tt6"
+
+def thumbs(*kinds):
+    return [dict(url=f"{SERVER}?stp={k}" if k else SERVER) for k in kinds]
+
+def test_a_post_keeps_its_address():
+    post, reel = links.parse("https://www.instagram.com/p/AbC/?img_index=2"), links.parse("https://www.instagram.com/reel/AbC/")
+    assert post.key == reel.key == "ig:AbC" and post.kind == "instagram"
+    assert post.url == "https://www.instagram.com/p/AbC/" and reel.url == "https://www.instagram.com/reel/AbC/"
+
+@pytest.mark.parametrize("kinds,best", [
+    ((SQUARE, "dst-jpg_e35_p240x240_tt6", FULL, SMALLER), FULL), ((FULL, SQUARE, SMALLER), FULL),
+    ((SQUARE, "dst-jpg_e35_p640x640_sh2.08_tt6", SMALLER), SMALLER), (("c0.174.1440.1440a_dst-jpg_e35_s150x150_tt6", SQUARE), SQUARE),
+    ((SQUARE, ""), ""), (("something_new", SQUARE), "something_new")])
+def test_the_whole_picture_is_chosen(kinds, best):
+    assert sources.best_picture(dict(thumbnails=thumbs(*kinds))) == thumbs(best)[0]["url"]
+
+def test_the_best_picture_without_any_list():
+    assert sources.best_picture(dict(thumbnail="https://a.fbcdn.net/x.jpg", thumbnails=[])) == "https://a.fbcdn.net/x.jpg"
+    assert sources.best_picture({}) == ""
+
+def instagram(monkeypatch, info):
+    """Stands in for yt-dlp and tells what was asked of it."""
+    asked = []
+    class Y:
+        def __init__(s, options): s.params = dict(options)
+        def __enter__(s): return s
+        def __exit__(s, *a): pass
+        def extract_info(s, url, download=True, process=True):
+            asked.append(("look", download, process, s.params["ignore_no_formats_error"]))
+            return copy.deepcopy(info)
+        def process_ie_result(s, found, download=True):
+            asked.append(("download", download, s.params["ignore_no_formats_error"]))
+            Path(s.params["outtmpl"].replace("%(ext)s", "mp4")).write_bytes(b"film")
+            return found
+    monkeypatch.setattr(sources.yt_dlp, "YoutubeDL", Y)
+    return asked
+
+SLIDE = dict(formats=[], duration=None, thumbnails=thumbs(SQUARE, FULL))
+FILM = dict(formats=[dict(url="v")], duration=8.0, thumbnails=thumbs(SQUARE, SMALLER))
+ABOUT = dict(channel="acme", uploader="Acme Inc", description="The caption", timestamp=1735689600)
+
+@pytest.mark.parametrize("info,videos", [
+    (dict(_type="playlist", entries=[SLIDE, SLIDE], **ABOUT), [False, False]), ({**SLIDE, **ABOUT, "title": "Video by acme"}, [False]),
+    (dict(_type="playlist", entries=[FILM, SLIDE], **ABOUT), [True, False])])
+def test_a_post_with_pictures_is_not_downloaded(monkeypatch, tmp_path, info, videos):
+    asked = instagram(monkeypatch, info)
+    path, meta = sources.download_reel("https://www.instagram.com/p/A1/", tmp_path)
+    assert path is None and asked == [("look", False, False, True)] and [s["video"] for s in meta.slides] == videos
+    assert (meta.title, meta.author, meta.caption, meta.duration, meta.published) == ("Post by acme", "acme", "The caption", None, "20250101")
+    assert meta.slides[-1]["url"].endswith(FULL)
+
+@pytest.mark.parametrize("info", [{**FILM, **ABOUT}, dict(_type="playlist", entries=[FILM, FILM], **ABOUT)])
+def test_videos_are_downloaded_from_one_answer(monkeypatch, tmp_path, info):
+    asked = instagram(monkeypatch, info)
+    path, meta = sources.download_reel("https://www.instagram.com/reel/A1/", tmp_path)
+    assert path == tmp_path / "reel.mp4" and asked == [("look", False, False, True), ("download", True, False)]
+    assert meta.caption == "The caption" and meta.slides == []
+
+def test_a_refused_post_can_be_tried_again(monkeypatch, tmp_path):
+    instagram(monkeypatch, None)
+    monkeypatch.setattr(sources.yt_dlp.YoutubeDL, "extract_info",
+                        lambda *a, **k: (_ for _ in ()).throw(sources.yt_dlp.utils.DownloadError("login required")))
+    with pytest.raises(sources.Unavailable) as error: sources.download_reel("https://www.instagram.com/p/A1/", tmp_path)
+    assert error.value.retry
+
+def served(monkeypatch, data):
+    monkeypatch.setattr(sources, "_open", lambda url: io.BytesIO(data))
+
+def as_jpeg(image):
+    out = io.BytesIO(); image.save(out, "JPEG"); return out.getvalue()
+
+def test_only_instagrams_pictures_are_fetched(monkeypatch):
+    served(monkeypatch, as_jpeg(picture(size=(1440, 1788))))
+    assert sources.fetch_picture(SERVER).size == (1440, 1788) and sources.fetch_picture("https://x.fbcdn.net/a.jpg")
+    for url in ("http://scontent.cdninstagram.com/a.jpg", "https://evil.com/a.jpg", "https://cdninstagram.com.evil.com/a.jpg",
+                "https://evilfbcdn.net/a.jpg", "file:///c:/a.jpg", ""):
+        with pytest.raises(ValueError): sources.fetch_picture(url)
+    with pytest.raises(ValueError): sources._Redirects().redirect_request(None, None, 302, "", {}, "https://evil.com/a.jpg")
+
+def test_broken_and_gigantic_pictures_are_refused(monkeypatch):
+    for data in (b"not a picture", as_jpeg(picture())[:200], as_jpeg(Image.new("RGB", (2000, 40))), as_jpeg(Image.new("RGB", (10, 10)))):
+        served(monkeypatch, data)
+        with pytest.raises((OSError, ValueError)): sources.fetch_picture(SERVER)
+    served(monkeypatch, as_jpeg(picture()))
+    monkeypatch.setattr(sources, "MAX_PIXELS", 1000)
+    with pytest.raises(ValueError): sources.fetch_picture(SERVER)
+    monkeypatch.setattr(sources, "MAX_PICTURE", 100)
+    with pytest.raises(ValueError): sources.fetch_picture(SERVER)
+
+def test_at_most_twenty_slides(monkeypatch):
+    monkeypatch.setattr(sources, "fetch_picture", lambda url: picture())
+    pictures, missing = sources.fetch_slides([dict(url=str(i), video=False) for i in range(25)])
+    assert [n for n, _ in pictures] == list(range(1, 21)) and missing == []
+
+TOLD = {**UNDERSTOOD, "points": [dict(t="2", label="claim", text="Saves 10 hours")], "pictures": [dict(t="2", why="the steps", look=True)]}
+
+def post(lab, monkeypatch, slides, videos=(), broken=(), answer=TOLD):
+    """A fake Instagram post. `slides`: the lines of text on each picture."""
+    lab.fetched = []
+    def download(url, folder):
+        lab.downloads.append(url)
+        found = [dict(url=str(i), video=i in videos) for i in range(1, len(slides) + 1)]
+        return None, sources.Meta("Post by acme", "acme", "The pruning tool costs 9 dollars a month for small gardens.", None, url, slides=found)
+    def fetch(url):
+        lab.fetched.append(url)
+        if int(url) in broken: raise OSError("no connection")
+        return picture(slides[int(url) - 1], size=(720, 900))
+    monkeypatch.setattr(sources, "download_reel", download)
+    monkeypatch.setattr(sources, "fetch_picture", fetch)
+    lab.answers(summary=answer, results=dict(results=[RESULT]), matches=dict(matches=[]))
+
+THREE = [["Grow tomatoes"], ["Water every morning"], ["Prune in summer"]]
+
+def test_post(lab, monkeypatch):
+    post(lab, monkeypatch, THREE)
+    item = lab.go("https://www.instagram.com/p/A1/")
+    assert item["status"] == "done", item["error"]
+    assert item["kind"] == "post" and item["url"] == "https://www.instagram.com/p/A1/" and item["duration"] is None
+    assert [f["t"] for f in item["frames"]] == [2] and item["frames"][0]["file"] == "slide-02.jpg" and item["notes"] == []
+    assert [l["t"] for l in item["transcript"]] == [1, 2, 3] and "morning" in item["transcript"][1]["text"]
+    folder = lab.config.root / item["folder"]
+    assert sorted(p.name for p in folder.iterdir()) == ["slide-02.jpg", "summary.md"]
+    assert Image.open(folder / "slide-02.jpg").size == (720, 900)      # uncropped
+    text = (folder / "summary.md").read_text(encoding="utf-8")
+    assert "acme \u00b7 Post \u00b7 [original]" in text and "- Slide 2 \u00b7" in text and "0:0" not in text
+    assert item["discoveries"][0]["identification"] == "verified" and item["category"] == "AI projects"
+    assert [c["kind"] for c in lab.calls()] == ["summary", "results"]
+    asked = lab.calls()[0]
+    assert asked["images"] == 1 and "SLIDE 1: Grow tomatoes" in asked["text"] and "SLIDE 3: Prune" in asked["text"]
+    assert "LENGTH" not in asked["text"] and "TIMELINE" not in asked["text"] and "small gardens" in asked["text"]
+    assert "post of pictures" in asked["system"] and "Choose at most 4 pictures" in asked["system"]
+    assert lab.library.search("tomatoes")[0]["ref"] == item["id"]
+    assert not (lab.config.root / "_waiting").exists()
+
+def test_slides_without_text(lab, monkeypatch):
+    post(lab, monkeypatch, [[], []])
+    item = lab.go("https://www.instagram.com/p/A1/")
+    assert item["status"] == "done", item["error"]
+    assert "SLIDE 2: (no text)" in lab.calls()[0]["text"] and lab.calls()[0]["images"] == 1
+    assert item["transcript"] == [] and item["frames"][0]["file"] == "slide-02.jpg"
+
+def test_a_slide_that_does_not_exist_is_not_kept(lab, monkeypatch):
+    post(lab, monkeypatch, THREE, answer={**TOLD, "pictures": [dict(t="9", why="x", look=False)]})
+    assert lab.go("https://www.instagram.com/p/A1/")["frames"] == []
+
+def test_missing_slides_and_videos_are_noted(lab, monkeypatch):
+    post(lab, monkeypatch, THREE, videos=(2,), broken=(3,))
+    item = lab.go("https://www.instagram.com/p/A1/")
+    assert item["status"] == "done" and "could not be fetched: 3." in item["notes"][0] and "videos in this post were not watched" in item["notes"][1]
+    assert "KNOWN GAPS" in lab.calls()[0]["text"] and "SLIDE 3" not in lab.calls()[0]["text"]
+
+def test_a_post_without_any_picture_is_tried_again(lab, monkeypatch):
+    post(lab, monkeypatch, THREE, broken=(1, 2, 3))
+    item = lab.go("https://www.instagram.com/p/A1/")
+    assert item["status"] == "queued" and item["retry_at"] and item["kind"] == "instagram" and lab.calls() == []
+    post(lab, monkeypatch, THREE)
+    lab.app.retry(item["id"])
+    assert lab.go()["status"] == "done"
+
+def test_an_old_failed_post_works_on_retry(lab, monkeypatch):
+    post(lab, monkeypatch, THREE)
+    item = lab.add("https://www.instagram.com/p/A1/")
+    lab.library.update("items", item["id"], url="https://www.instagram.com/reel/A1/")      # as it was stored before
+    done = lab.go()
+    assert done["status"] == "done" and done["url"] == "https://www.instagram.com/p/A1/"
+
+def test_a_skipped_post_keeps_only_the_reason(lab, monkeypatch):
+    post(lab, monkeypatch, THREE, answer={**TOLD, "useful": False, "useful_reason": "Empty hype.", "discoveries": []})
+    item = lab.go("https://www.instagram.com/p/A1/")
+    assert item["skipped"] and item["frames"] == item["transcript"] == item["points"] == []
+
+def test_claude_limit_keeps_the_slides(lab, monkeypatch):
+    post(lab, monkeypatch, THREE)
+    lab.mode("limit")
+    item = lab.go("https://www.instagram.com/p/A1/")
+    assert item["status"] == "queued" and item["kind"] == "post" and len(lab.fetched) == 3
+    lab.mode("")
+    item = lab.go()
+    assert item["status"] == "done", item["error"]
+    assert len(lab.downloads) == 1 and len(lab.fetched) == 3 and item["frames"][0]["file"] == "slide-02.jpg"
+    assert "SLIDE 3: Prune" in lab.calls()[-2]["text"] and not (lab.config.root / "_waiting").exists()
+
+def test_limit_during_research_keeps_the_chosen_slides(lab, monkeypatch):
+    post(lab, monkeypatch, THREE)
+    real = brain.research
+    monkeypatch.setattr(brain, "research", lambda *a: (_ for _ in ()).throw(claude.LimitReached("limit")))
+    lab.go("https://www.instagram.com/p/A1/")
+    monkeypatch.setattr(brain, "research", real)
+    item = lab.go()
+    assert [f["file"] for f in item["frames"]] == ["slide-02.jpg"] and len(lab.fetched) == 3
+    assert [c["kind"] for c in lab.calls()] == ["summary", "results"]
+
+def test_work_saved_before_posts_still_restores(lab):
+    item = lab.add("https://www.instagram.com/reel/A1/")
+    meta = {k: v for k, v in vars(sources.Meta("T")).items() if k != "slides"}
+    lab.library.update("items", item["id"], extracted=dict(meta=meta, lines=[], captions="", screen=[], notes=[], draft=None, frames=[]))
+    content = lab.worker._restore(lab.library.one("SELECT * FROM items WHERE id = ?", item["id"]))
+    assert content.post is False and content.watched is True and content.meta.slides == []
+
+NOTHING = dict(formats=[], duration=None, thumbnails=thumbs(FULL))
+LENGTH_ONLY = dict(formats=[], duration=8.0, thumbnails=thumbs(FULL))
+
+@pytest.mark.parametrize("link,info", [
+    ("p", dict(_type="playlist", entries=[LENGTH_ONLY, FILM], **ABOUT)), ("p", dict(_type="playlist", entries=[LENGTH_ONLY, LENGTH_ONLY], **ABOUT)),
+    ("p", {**LENGTH_ONLY, **ABOUT}), ("reel", {**NOTHING, **ABOUT}), ("reels", {**NOTHING, **ABOUT}), ("tv", {**NOTHING, **ABOUT})])
+def test_a_video_without_its_file_is_tried_again(monkeypatch, tmp_path, link, info):
+    asked = instagram(monkeypatch, info)
+    with pytest.raises(sources.Unavailable) as error: sources.download_reel(f"https://www.instagram.com/{link}/A1/", tmp_path)
+    assert error.value.retry and "no video file" in str(error.value) and len(asked) == 1
+
+def test_a_video_without_its_file_in_a_mixed_post_counts_as_video(monkeypatch, tmp_path):
+    instagram(monkeypatch, dict(_type="playlist", entries=[LENGTH_ONLY, NOTHING], **ABOUT))
+    _, meta = sources.download_reel("https://www.instagram.com/p/A1/", tmp_path)
+    assert [s["video"] for s in meta.slides] == [True, False]
+
+@pytest.mark.parametrize("shared", ["https://www.instagram.com/p/A1/", "https://www.instagram.com/reels/A1/"])
+def test_the_address_as_shared_is_asked(lab, monkeypatch, shared):
+    post(lab, monkeypatch, THREE)
+    item = lab.add(shared)
+    lab.library.update("items", item["id"], url="https://www.instagram.com/reel/A1/")      # as older items were stored
+    lab.go()
+    assert lab.downloads == [shared.replace("/reels/", "/reel/")]
+
+@pytest.mark.parametrize("time,number", [("2", 2), ("Slide 2", 2), ("slide2", 2), ("0:02", 2), ("2:00", 2), ("0:02.0", 2), (2.0, 2), ("(Slide 12)", 12),
+                                         ("-1", None), ("2.5", None), ("2:30", None), ("1:02", None), ("", None), ("the last one", None)])
+def test_slide_numbers(time, number): assert brain.slide_number(time) == number
+
+def test_points_of_slides_that_do_not_exist_are_dropped(lab, monkeypatch):
+    points = [dict(t="9", label="claim", text="Saves 10 hours"), dict(t="2:00", label="claim", text="Water at dawn")]
+    post(lab, monkeypatch, THREE, answer={**TOLD, "points": points})
+    item = lab.go("https://www.instagram.com/p/A1/")
+    assert [(p["t"], p["text"]) for p in item["points"]] == [(2, "Water at dawn")]
+
+def test_slides_of_different_shapes_get_their_own_sheets():
+    frames = [watch.Frame(n, picture(size=size), []) for n, size in enumerate([(1280, 720), (720, 900), (1280, 720)], 1)]
+    wide, tall = (Image.open(io.BytesIO(s)).size for s in worker.slide_sheets(frames))
+    assert wide == (1000, 281) and tall == (500, 625)
+
+def test_a_long_slide_is_marked_as_cut(lab, monkeypatch):
+    post(lab, monkeypatch, [["a"], ["b"]])
+    lab.worker.reader = lambda image: ["x" * 5000]
+    lab.go("https://www.instagram.com/p/A1/")
+    assert f"SLIDE 1: {'x' * 3000} ...\nSLIDE 2:" in lab.calls()[0]["text"]
+
+def test_a_post_is_not_called_a_video(lab, monkeypatch):
+    post(lab, monkeypatch, THREE, answer={**TOLD, "discoveries": [{**DISCOVERY, "research": False}]})
+    item = lab.go("https://www.instagram.com/p/A1/")
+    assert "Judged from the post only." in item["discoveries"][0]["decision_reason"]
+    assert next(r for r in lab.library.search("tomatoes") if r["kind"] == "item")["item_kind"] == "post"
