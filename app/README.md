@@ -27,7 +27,9 @@ Claude plan.
   and only the few pictures that are needed to understand the main point are kept, each in its finished state.
 - Of a post with pictures, every slide is fetched (20 at most), the text on it is read and Claude sees them all. Only the few
   slides that are needed are kept. Videos inside such a post are not watched.
-- A video that goes to Skipped keeps only its basic ideas and the reason: no pictures, no transcript, no research.
+- A video that goes to Skipped keeps only its basic ideas and the reason: no pictures and no research. What was said in it
+  (of a post, the text on its slides) and its caption stay in the database and can be read later at
+  `http://127.0.0.1:8765/api/items/ID` (ID is the number at the end of its page address). The search does not look through them.
 - A site whose connection is cut off, as virus scanners do with dangerous pages, is never opened again and shown as a warning.
   To allow it again: `.venv\Scripts\python -m reelr allow example.com`.
 - Reels are deleted after everything is extracted. YouTube videos are never downloaded; only captions, preview pictures and

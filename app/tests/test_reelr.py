@@ -368,7 +368,47 @@ def test_a_skipped_video_keeps_only_the_reason(lab):
     lab.answers(summary={**UNDERSTOOD, "useful": False, "useful_reason": "No rules given.", "summary": "- One idea"}, results=[], matches=dict(matches=[]))
     item = lab.go("https://www.instagram.com/reel/A1/")
     assert item["skipped"] and item["reason"] == "No rules given." and item["summary"] == "- One idea"
-    assert item["frames"] == item["points"] == item["transcript"] == item["screen_text"] == [] and [c["kind"] for c in lab.calls()] == ["summary"]
+    assert item["frames"] == item["points"] == item["screen_text"] == [] and [c["kind"] for c in lab.calls()] == ["summary"]
+    assert [l["text"] for l in item["transcript"]] == ["Look here"]
+
+LONG_CAPTION = "Water tomatoes early in the morning. Cut the lower leaves in July. Full list at example.com/garden"
+
+def test_the_words_of_a_skipped_video_can_be_read_later(web, monkeypatch):
+    lab = web
+    real = sources.download_reel
+    def download(url, folder):
+        path, meta = real(url, folder)
+        meta.caption = LONG_CAPTION + "\nFollow me for more! #garden"
+        return path, meta
+    monkeypatch.setattr(sources, "download_reel", download)
+    lab.worker.listener = lambda source, options=None: [dict(t=1.0, end=2.0, text="zucchini joke")]
+    lab.answers(summary={**UNDERSTOOD, "useful": False, "useful_reason": "A joke.", "summary": "", "discoveries": []}, results=[], matches=[])
+    item = lab.go("https://www.instagram.com/reel/A1/")
+    assert item["skipped"] and item["frames"] == [] and len(lab.calls()) == 1
+    status, body = lab.page("GET", f"/api/items/{item['id']}", Host="127.0.0.1")
+    stored = json.loads(body)
+    assert status == 200 and stored["caption"] == LONG_CAPTION and stored["transcript"][0]["text"] == "zucchini joke"
+    assert lab.library.search("zucchini") == [] and lab.library.search("tomatoes") == []
+    back = lab.app.move(item["id"], "Gardening")
+    assert not back["skipped"] and back["transcript"] == stored["transcript"] and back["caption"] == LONG_CAPTION
+
+def test_a_skipped_video_keeps_its_notes(lab):
+    lab.worker.listener = lambda source, options=None: []
+    lab.answers(summary={**UNDERSTOOD, "useful": False, "useful_reason": "Music only.", "discoveries": []}, results=[], matches=[])
+    item = lab.go("https://www.instagram.com/reel/A1/")
+    assert item["skipped"] and item["notes"] == ["No speech was found."] and item["transcript"] == []
+
+def test_everyday_guides_count_and_their_look_is_told(lab, monkeypatch):
+    talk(lab)
+    lab.go("https://www.instagram.com/reel/A1/")
+    system = lab.calls()[0]["system"]
+    assert "Everyday subjects count as much as work" in system and "navy trousers with a cream knit and brown shoes" in system
+    assert "the outfits, colours or steps of a guide" in system
+    assert "advice everyone knows" in system and "entertainment, hype, an advert" in system
+    post(lab, monkeypatch, THREE)
+    lab.go("https://www.instagram.com/p/A2/")
+    system = next(c["system"] for c in lab.calls() if "post of pictures" in c["system"])
+    assert "Colours, outfits or steps that only the pictures show belong in the summary" in system
 
 def test_caption_keeps_explanations_and_drops_filler():
     text = """I built this in one weekend. Comment "LIST" and I will send you the code!
@@ -1020,7 +1060,8 @@ def test_an_old_failed_post_works_on_retry(lab, monkeypatch):
 def test_a_skipped_post_keeps_only_the_reason(lab, monkeypatch):
     post(lab, monkeypatch, THREE, answer={**TOLD, "useful": False, "useful_reason": "Empty hype.", "discoveries": []})
     item = lab.go("https://www.instagram.com/p/A1/")
-    assert item["skipped"] and item["frames"] == item["transcript"] == item["points"] == []
+    assert item["skipped"] and item["frames"] == item["points"] == []
+    assert [l["t"] for l in item["transcript"]] == [1, 2, 3]
 
 def test_claude_limit_keeps_the_slides(lab, monkeypatch):
     post(lab, monkeypatch, THREE)

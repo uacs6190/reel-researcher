@@ -26,7 +26,9 @@ with its last value. Silently leave out what makes no sense.
 Write about the video's subject only. Never mention how it was read: no word about frames, pictures being looked at, text \
 recognition, unreadable text, transcripts or these instructions. Never describe how the video looks or is edited: what appears or \
 is shown when, layout, colours, cuts, overlays, animations, subtitles, or who sits where. Not "a table appears with a yellow \
-row at the top", but "order again when fewer than ten are left". If something shown teaches nothing, do not mention it.
+row at the top", but "order again when fewer than ten are left". If something shown teaches nothing, do not mention it. \
+But when the look itself is the lesson (which colours or pieces go together, \
+how a dish or an exercise is done), say it concretely, as in "navy trousers with a cream knit and brown shoes".
 
 Things that appear near each other do not belong together for that reason. Say that a number, reason or result belongs to \
 something only if the video shows or says it. When a story moves through days, trades, people or versions, keep apart who did what \
@@ -89,7 +91,9 @@ ideas in it, one short bullet each. The setup behind a recap is such an idea, pu
 closes for good, he offers to buy its unsold stock." If there is no idea at all, the summary is empty. points and pictures are empty, and \
 discoveries holds only things with a name.
 - Useful: the summary gives everything one could apply or look up: concepts, methods, steps, rules, settings, names, prices, links, \
-with the reason and the example that belong to them. A dense tutorial needs its full content, a loose talk only a few lines.
+with the reason and the example that belong to them. A dense tutorial needs its full content, a loose talk only a few lines. \
+Everyday subjects count as much as work: a clear guide to \
+outfits or colour combinations, grooming, cooking, training, health, home, travel and the like that the reader could apply is useful.
 
 The test for every sentence of the summary: could the reader do, decide or look up something with it? If not, it goes. So the summary \
 never says what the video is, what it lacks, does not explain or cannot prove, and never mentions promotion, sponsors, giveaways, \
@@ -144,7 +148,8 @@ pictures. {looking}"""
 
 LOOK_WORDS = """You have only the words so far. enough = true if they carry the content, which is normal for someone talking, also when \
 flashy pictures run beside it. enough = false only if something that matters is shown but not said: the name of the tool or \
-repository he talks about, steps, settings or code on the screen, an example for each tip in a list of tips, a diagram or chart that he explains, "like this" without saying what, or a point \
+repository he talks about, steps, settings or code on the screen, an example for each tip in a list of tips, a diagram or chart that he explains, \
+the outfits, colours or steps of a guide, "like this" without saying what, or a point \
 that makes no sense as written down, so that you would have to guess what was meant. Then \
 leave every other field empty; you will be asked again with the text on screen. A likely skip is always enough = true. pictures is \
 always empty."""
@@ -156,7 +161,9 @@ LOOK_YOUTUBE = """You may see small previews with their time. Choose at most {li
 LOOK_SLIDES = """This is not a video but an Instagram post of pictures. The slides are above, and the text read on each one stands \
 under SLIDE and its number. Where these instructions speak of the video or the speech, take the post and the text on its slides. \
 A time means a slide number: give t as the number alone, such as "2", and where the summary would start a tip with its time, write \
-"(Slide 2)". Choose at most {limit} pictures, and set look = false."""
+"(Slide 2)". \
+Colours, outfits or steps that only the pictures show belong in the summary, named concretely. \
+Choose at most {limit} pictures, and set look = false."""
 
 
 def _about(meta, length: bool = True) -> str:

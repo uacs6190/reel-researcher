@@ -433,12 +433,13 @@ class Worker:
             taken: set[str] = set()
             pictures = [] if skipped else [(f"slide-{int(f.t):02d}.jpg" if content.post else files.frame_name(f.t, taken), f)
                                            for f in content.frames if f.keep]
+            # A skipped item keeps its words so they can be read later, the whole caption too because its summary is short.
             library.update("items", item["id"], status="done", step="", error="", retry_at=None, finished=now(), title=draft["title"],
-                           author=content.meta.author, caption="" if skipped else post, duration=content.meta.duration, category=category,
+                           author=content.meta.author, caption=content.meta.caption if skipped else post, duration=content.meta.duration, category=category,
                            folder=folder.relative_to(root).as_posix(), skipped=int(skipped), reason=reason, repeat=int(repeat),
-                           summary=draft["summary"], points=draft["points"], transcript=[] if skipped else content.lines, screen_text=[],
+                           summary=draft["summary"], points=draft["points"], transcript=content.lines, screen_text=[],
                            frames=[{"t": f.t, "file": name, "why": ", ".join(f.reasons)} for name, f in pictures],
-                           notes=[] if skipped else content.notes, usage=usage.as_dict(), extracted=None)
+                           notes=content.notes, usage=usage.as_dict(), extracted=None)
             with library.write() as db:
                 db.execute("DELETE FROM tags WHERE item_id = ?", (item["id"],))
                 db.executemany("INSERT OR IGNORE INTO tags VALUES (?, ?)", [(item["id"], t.strip().lower()) for t in draft["tags"] if t.strip()])
