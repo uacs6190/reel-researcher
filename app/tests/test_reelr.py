@@ -1,4 +1,5 @@
 import copy, http.client, io, json, os, stat, sys, threading, time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import av, numpy as np, pytest
@@ -1141,3 +1142,77 @@ def test_a_post_is_not_called_a_video(lab, monkeypatch):
     item = lab.go("https://www.instagram.com/p/A1/")
     assert "Judged from the post only." in item["discoveries"][0]["decision_reason"]
     assert next(r for r in lab.library.search("tomatoes") if r["kind"] == "item")["item_kind"] == "post"
+
+
+# ---------------------------------------------------------------- words that are kept for some days only
+
+POST = "https://www.instagram.com/p/A1/"
+
+def finished_days_ago(lab, item_id, days):
+    then = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
+    lab.library.update("items", item_id, finished=then, added=then)
+
+
+def test_words_are_deleted_after_the_days_and_the_summary_stays(lab, monkeypatch):
+    post(lab, monkeypatch, THREE)
+    item = lab.go(POST)
+    word = item["transcript"][0]["text"].split()[0]
+    lab.library.update("items", item["id"], transcript=[{"t": 1, "text": "zebracrossing"}], notes=["Kept."])
+    lab.library.index("item", item["id"], item["title"], "captionword\nzebracrossing")
+    assert word and lab.library.search("zebracrossing")
+    finished_days_ago(lab, item["id"], 0.9)
+    assert lab.library.forget_words(1) == 0 and lab.library.search("zebracrossing")
+    finished_days_ago(lab, item["id"], 1.1)
+    assert lab.library.forget_words(1) == 1 and lab.library.forget_words(1) == 0
+    after = lab.library.one("SELECT * FROM items WHERE id = ?", item["id"])
+    assert after["transcript"] == [] and after["summary"] == item["summary"] and after["status"] == "done"
+    assert after["notes"] == ["Kept.", "The words were deleted after 1 day."]
+    assert not lab.library.search("zebracrossing") and lab.library.search("captionword") and lab.library.search(item["title"].split()[0])
+    assert b"zebracrossing" not in lab.library.path.read_bytes()
+
+
+@pytest.mark.parametrize("value, days", [("1", 1), (None, 0), ("x", 0), (-3, 0), (10**9, 36500), (1, 1)])
+def test_a_wrong_number_of_days_does_not_stop_the_program(tmp_path, monkeypatch, value, days):
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"library": str(tmp_path / "Research"), "keep_words_days": value}))
+    monkeypatch.setattr(config, "CONFIG_FILE", path)
+    assert config.load().keep_words_days == days
+
+
+def test_a_failed_shared_file_can_be_shared_again(lab):
+    data = b"a video"
+    first = lab.app.add_video(io.BytesIO(data), len(data), "a.mp4", "")["items"][0]
+    waiting = lab.config.root / worker.WAITING
+    (upload,) = waiting.glob("*.mp4")
+    upload.unlink()
+    lab.library.update("items", first["id"], status="failed")
+    assert lab.app.add_video(io.BytesIO(data), len(data), "a.mp4", "")["items"][0]["id"] == first["id"]
+    assert upload.read_bytes() == data
+
+
+def test_words_waiting_in_a_failed_video_are_deleted_too(lab, monkeypatch):
+    post(lab, monkeypatch, THREE)
+    lab.mode("limit")
+    item = lab.go(POST)
+    assert lab.library.one("SELECT * FROM items WHERE id = ?", item["id"])["extracted"]
+    finished_days_ago(lab, item["id"], 2)
+    lab.library.forget_words(1)
+    assert lab.library.one("SELECT * FROM items WHERE id = ?", item["id"])["extracted"]      # it still waits for Claude
+    lab.library.update("items", item["id"], status="failed")
+    lab.library.forget_words(1)
+    assert lab.library.one("SELECT * FROM items WHERE id = ?", item["id"])["extracted"] is None
+    lab.mode("")
+    lab.app.retry(item["id"])
+    assert lab.go()["status"] == "done"
+
+
+@pytest.mark.parametrize("days, left", [(0, True), (1, False)])
+def test_the_program_deletes_old_words_by_itself_only_when_asked(lab, monkeypatch, days, left):
+    post(lab, monkeypatch, THREE)
+    item = lab.go(POST)
+    finished_days_ago(lab, item["id"], 400)
+    lab.config.keep_words_days = days
+    lab.worker._stop = False
+    monkeypatch.setattr(lab.worker._wake, "wait", lambda *a: lab.worker.stop())
+    lab.worker._loop()
+    assert bool(lab.library.one("SELECT * FROM items WHERE id = ?", item["id"])["transcript"]) == left

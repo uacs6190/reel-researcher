@@ -26,6 +26,7 @@ class Config:
     research_effort: str = "low"      # and about its research
     whisper_model: str = "small"
     max_frames: int = 20              # safety limit for a single video
+    keep_words_days: int = 0          # after this many days the words of a video are deleted, 0 keeps them
     max_research: int = 2             # discoveries researched per video
     deeper_for: list = field(default_factory=list)      # verdicts of the light check that get the deeper look: "use", "watch"
 
@@ -49,6 +50,10 @@ def load() -> Config:
     known = Config.__dataclass_fields__
     data = json.loads(CONFIG_FILE.read_text(encoding="utf-8")) if CONFIG_FILE.exists() else {}
     config = Config(**{k: v for k, v in data.items() if k in known})
+    try:
+        config.keep_words_days = min(max(int(config.keep_words_days), 0), 36500)
+    except (TypeError, ValueError, OverflowError):
+        config.keep_words_days = 0
     if not CONFIG_FILE.exists():
         save(config)
     config.root.mkdir(parents=True, exist_ok=True)

@@ -30,6 +30,9 @@ Claude plan.
 - A video that goes to Skipped keeps only its basic ideas and the reason: no pictures and no research. What was said in it
   (of a post, the text on its slides) and its caption stay in the database and can be read later at
   `http://127.0.0.1:8765/api/items/ID` (ID is the number at the end of its page address). The search does not look through them.
+- What was said in a video is kept until you set `keep_words_days` in `config.json`, for example to 1. After that many days it is
+  deleted, also from the search. The summary and pictures stay, and a video that still waits to be read keeps its words until then.
+  This happens while the program runs, or at its next start. Restart the program after changing the setting.
 - A site whose connection is cut off, as virus scanners do with dangerous pages, is never opened again and shown as a warning.
   To allow it again: `.venv\Scripts\python -m reelr allow example.com`.
 - Reels are deleted after everything is extracted. YouTube videos are never downloaded; only captions, preview pictures and

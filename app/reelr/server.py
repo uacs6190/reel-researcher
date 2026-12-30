@@ -72,8 +72,8 @@ class App:
                     out.write(block)
                     left -= len(block)
             key = f"file:{digest.hexdigest()[:32]}"
-            known = self.library.one("SELECT id FROM items WHERE key = ?", key)
-            if not known:
+            known = self.library.one("SELECT status FROM items WHERE key = ?", key)
+            if not known or known["status"] == "failed":          # a failed one may need its file again
                 partial.replace(folder / f"{key.removeprefix('file:')}{suffix}")
             item, fresh = self.library.submit(key, None, "file", text)
         finally:

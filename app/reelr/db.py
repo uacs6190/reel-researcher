@@ -6,7 +6,7 @@ import re
 import sqlite3
 import threading
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 SCHEMA = """
@@ -197,6 +197,27 @@ class Library:
         with self.write() as db:
             db.execute("DELETE FROM search WHERE kind = ? AND ref = ?", (kind, ref))
             db.execute("INSERT INTO search VALUES (?, ?, ?, ?)", (kind, ref, title, body))
+
+    def forget_words(self, days: int) -> int:
+        """Deletes what was said in videos that were finished longer ago, here and in the search. Summaries stay."""
+        before = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
+        with self.write() as db:
+            # Words that still wait for Claude belong to a video that failed.
+            failed = db.execute("UPDATE items SET extracted = NULL WHERE status = 'failed' AND extracted IS NOT NULL AND added <= ?", (before,)).rowcount
+            old = self.all("SELECT * FROM items WHERE transcript NOT IN ('', '[]') AND finished <= ?", before)
+            for item in old:
+                note = f"The words were deleted after {days} day{'s' if days > 1 else ''}."
+                self.update("items", item["id"], transcript=[], notes=[*item["notes"], note])
+                # The words are the last line of what the search holds. A skipped video has none there.
+                words = "\n" + " ".join(line["text"] for line in item["transcript"])
+                for row in self.all("SELECT title, body FROM search WHERE kind = 'item' AND ref = ?", item["id"]):
+                    self.index("item", item["id"], row["title"], row["body"].removesuffix(words))
+        if old or failed:
+            # Without this the deleted words could still be read in the file itself.
+            with self._lock:
+                self._db.execute("INSERT INTO search(search) VALUES ('optimize')")
+                self._db.execute("VACUUM")
+        return len(old)
 
     def search(self, text: str, limit: int = 60) -> list[dict]:
         words = re.findall(r"\w+", text)

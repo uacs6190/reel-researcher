@@ -71,6 +71,8 @@ class Worker:
         while not self._stop:
             self._wake.clear()
             try:
+                if self.config.keep_words_days > 0:
+                    self.library.forget_words(self.config.keep_words_days)
                 if not (self.paused_until and datetime.now(timezone.utc) < self.paused_until):
                     self.paused_until, self.pause_reason = None, ""
                     item = self.library.next_item()
